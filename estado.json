@@ -47,7 +47,22 @@
     },
     "GASCO.SN|2026-12-11": {
       "pago": null
+    },
+    "COLBUN.SN|2026-12-07": {
+      "pago": null
+    },
+    "AGUAS-A.SN|2026-12-07": {
+      "pago": null
+    },
+    "ANDINA-B.SN|2026-12-11": {
+      "pago": null
+    },
+    "IAM.SN|2026-12-11": {
+      "pago": null
+    },
+    "LIPIGAS.SN|2026-12-16": {
+      "pago": null
     }
   },
-  "ultima_revision": "2026-11-27"
+  "ultima_revision": "2026-12-01"
 }
