@@ -61,7 +61,7 @@
       "pago": null
     },
     "LIPIGAS.SN|2026-12-16": {
-      "pago": null
+      "pago": "2026-12-21"
     },
     "CONCHATORO.SN|2026-12-23": {
       "pago": null
@@ -73,5 +73,5 @@
       "pago": null
     }
   },
-  "ultima_revision": "2026-12-08"
+  "ultima_revision": "2026-12-10"
 }
