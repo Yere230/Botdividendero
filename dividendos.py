@@ -493,8 +493,14 @@ def main():
         if enviar(mensaje):
             enviados[clave] = {"pago": pago_txt}
 
-    if hoy.weekday() == 0 or FORZAR_RESUMEN:   # lunes
-        enviar_largo(armar_resumen(eventos, mis, hoy))
+    # Resumen: los lunes, o antes si han pasado 7 días o más desde el último
+    # (así, si se pierde un lunes, se envía el siguiente día hábil).
+    ultimo = texto_a_fecha(estado.get("ultimo_resumen"))
+    toca_resumen = (FORZAR_RESUMEN or hoy.weekday() == 0 or ultimo is None
+                    or (hoy - ultimo).days >= 7)
+    if toca_resumen:
+        if enviar_largo(armar_resumen(eventos, mis, hoy)):
+            estado["ultimo_resumen"] = hoy.isoformat()
 
     guardar_estado(estado)
     print(f"Listo. Eventos: {len(eventos)}, sin datos: {len(sin_datos)}, avisos: {len(pendientes)}")
