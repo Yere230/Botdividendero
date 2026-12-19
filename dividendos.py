@@ -19,6 +19,7 @@ ARCHIVO_ACCIONES = "acciones.txt"
 DIAS_ATRAS = 10      # solo se avisan dividendos con fecha límite de los últimos N días o futura
 DIAS_RESUMEN = 14    # ventana del resumen semanal
 URL_CALENDARIO = "https://www.rankia.cl/blog/analisis-ipsa/4082930-calendario-dividendos-bolsa-santiago"
+URL_CMF_HECHOS = "https://www.cmfchile.cl/institucional/hechos/hechos.php?mercado=V"
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -27,26 +28,39 @@ FORZAR_RESUMEN = os.environ.get("FORZAR_RESUMEN") == "1"
 
 
 # ---------------------------------------------------------------- Telegram
-def enviar(texto):
-    """Envía un mensaje a Telegram. Devuelve True si salió bien."""
-    try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-            data={"chat_id": CHAT_ID, "text": texto,
-                  "disable_web_page_preview": True},
-            timeout=30,
-        )
-        if r.status_code != 200:
-            print("Error de Telegram:", r.status_code, r.text[:200])
+def quitar_formato(texto):
+    return html.unescape(re.sub(r"<[^>]+>", "", texto))
+
+
+def enviar(texto, botones=None):
+    """Envía un mensaje con formato HTML a Telegram. Devuelve True si salió bien.
+
+    Si Telegram rechaza el formato, lo reenvía como texto simple.
+    """
+    datos = {"chat_id": CHAT_ID, "text": texto, "parse_mode": "HTML",
+             "disable_web_page_preview": True}
+    if botones:
+        datos["reply_markup"] = json.dumps({"inline_keyboard": [botones]})
+    for intento in range(2):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                              data=datos, timeout=30)
+        except Exception as e:
+            print("No se pudo enviar el mensaje:", type(e).__name__)
             return False
-        return True
-    except Exception as e:
-        print("No se pudo enviar el mensaje:", type(e).__name__)
+        if r.status_code == 200:
+            return True
+        print("Error de Telegram:", r.status_code, r.text[:200])
+        if r.status_code == 400 and intento == 0:
+            datos["text"] = quitar_formato(texto)
+            datos.pop("parse_mode", None)
+            continue
         return False
+    return False
 
 
 def enviar_largo(texto):
-    """Parte los mensajes largos en varios para respetar el límite de Telegram."""
+    """Parte los mensajes largos en varios (cada línea es independiente)."""
     ok, bloque = True, ""
     for linea in texto.split("\n"):
         if len(bloque) + len(linea) + 1 > 3800:
@@ -319,69 +333,90 @@ def construir_eventos(acciones, calendario):
 
 
 # ---------------------------------------------------------------- Mensajes
+def tk_fmt(ticker):
+    """Ticker en negrita y subrayado."""
+    return f"<b><u>{html.escape(ticker)}</u></b>"
+
+
+def barra_progreso(dias, ventana=14, largo=10):
+    faltan = min(max(dias, 0), ventana)
+    llenos = round(largo * (1 - faltan / ventana))
+    return "▰" * llenos + "▱" * (largo - llenos)
+
+
+def monto_confirmado(ev):
+    return ev["monto"] is not None and ev["exacto"]
+
+
+def botones_aviso(ev):
+    return [
+        {"text": "Hechos esenciales (CMF)", "url": URL_CMF_HECHOS},
+        {"text": "Ver en Yahoo", "url": f"https://finance.yahoo.com/quote/{ev['ticker']}.SN"},
+    ]
+
+
 def armar_mensaje(ev, es_nuevo, mis, hoy):
     dias = (ev["limite"] - hoy).days
-    if dias > 0:
-        cuando = f"en {dias} día(s)"
-    elif dias == 0:
-        cuando = "HOY"
-    else:
-        cuando = f"hace {-dias} día(s)"
+    confirmado = monto_confirmado(ev)
+    titulo = "💰 <b>Dividendo anunciado:</b>" if es_nuevo else "🔔 <b>Fecha de pago confirmada:</b>"
+    lineas = [f"{titulo} {tk_fmt(ev['ticker'])}", ""]
 
-    titulo = "💰 Dividendo" if es_nuevo else "🔔 Actualización de fecha de pago"
-    if ev["fuente"] == "Calendario":
-        etiqueta = "Fecha límite (calendario de dividendos)"
-    else:
-        etiqueta = "Fecha ex-dividendo (Yahoo, referencial)"
+    cantidad = mis.get(ev["ticker"])
+    if confirmado and cantidad:
+        total = ev["monto"] * cantidad
+        lineas += [
+            "<blockquote>🧮 Recibirías aprox.",
+            f"<b>{fmt_monto(total, ev['moneda'], 0)}</b>",
+            (f"{fmt_cantidad(cantidad)} acciones × {fmt_monto(ev['monto'], ev['moneda'])}"
+             " · bruto, antes de impuestos</blockquote>"),
+            "",
+        ]
 
-    lineas = [
-        f"{titulo}: {ev['ticker']}",
-        f"📅 {etiqueta}: {fmt_fecha(ev['limite'])} ({cuando})",
+    etiqueta = "Fecha límite" if ev["fuente"] == "Calendario" else "Ex-dividendo"
+    pago = fmt_fecha(ev["pago"]) if ev["pago"] else "no informada aún"
+    monto_txt = fmt_monto(ev["monto"], ev["moneda"]) if confirmado else "no confirmado aún"
+    tabla = [
+        f"{etiqueta:<15}{fmt_fecha(ev['limite'])}",
+        f"{'Fecha de pago':<15}{pago}",
+        f"{'Por acción':<15}{monto_txt}",
     ]
-    if ev["pago"]:
-        lineas.append(f"💵 Fecha de pago: {fmt_fecha(ev['pago'])}")
+    lineas.append("<pre>" + html.escape("\n".join(tabla)) + "</pre>")
+
+    if dias > 0:
+        lineas.append(f"⏳ Faltan {dias} día(s) para la fecha límite")
+        lineas.append(f"<code>{barra_progreso(dias)}</code>")
+    elif dias == 0:
+        lineas.append("⏳ <b>Hoy es la fecha límite</b>")
     else:
-        lineas.append("💵 Fecha de pago: aún no informada (confirmar en CMF)")
+        lineas.append(f"⏳ La fecha límite fue hace {-dias} día(s)")
+        if ev["pago"] and ev["pago"] >= hoy:
+            d2 = (ev["pago"] - hoy).days
+            cuando = "hoy" if d2 == 0 else f"en {d2} día(s)"
+            lineas.append(f"💵 El pago es {cuando}")
 
-    if ev["monto"] is not None:
-        txt = fmt_monto(ev["monto"], ev["moneda"])
-        if ev["exacto"]:
-            lineas.append(f"📈 Monto por acción: {txt}")
-        else:
-            lineas.append(f"📈 Monto de referencia (último dividendo registrado): {txt}")
-        cantidad = mis.get(ev["ticker"])
-        if cantidad:
-            total = ev["monto"] * cantidad
-            rotulo = "Recibirías aprox." if ev["exacto"] else "Estimación referencial"
-            lineas.append(
-                f"🧮 {rotulo}: {fmt_monto(total, ev['moneda'], 0)} "
-                f"por tus {fmt_cantidad(cantidad)} acciones (bruto, antes de impuestos)")
-
+    if ev["fuente"] == "Yahoo":
+        lineas.append("<i>Fecha según Yahoo Finance.</i>")
     if ev.get("nota"):
-        lineas.append(f"ℹ️ {ev['nota']}")
-    lineas.append("")
-    lineas.append("Confirma siempre en cmfchile.cl o con tu corredora antes de decidir.")
+        lineas.append(f"ℹ️ <i>{html.escape(ev['nota'])}</i>")
+    lineas += ["", "<i>Confirma siempre con la CMF o tu corredora antes de decidir.</i>"]
     return "\n".join(lineas)
 
 
 def linea_resumen(ev, mis):
-    """Una línea del resumen. Devuelve (texto, total_en_pesos_o_None)."""
-    linea = f"• {ev['ticker']}: límite {fmt_fecha(ev['limite'])}"
+    """Una línea del resumen. El monto solo se muestra si está confirmado."""
+    linea = f"• {tk_fmt(ev['ticker'])}: límite {fmt_fecha(ev['limite'])}"
     linea += f" · pago {fmt_fecha(ev['pago'])}" if ev["pago"] else " · pago por confirmar"
     total = None
-    if ev["monto"] is not None:
+    if monto_confirmado(ev):
         linea += f" · {fmt_monto(ev['monto'], ev['moneda'])}"
-        if not ev["exacto"]:
-            linea += " (ref.)"
         cantidad = mis.get(ev["ticker"])
         if cantidad:
             total = ev["monto"] * cantidad
-            linea += f" → ~{fmt_monto(total, ev['moneda'], 0)}"
+            linea += f" → <b>~{fmt_monto(total, ev['moneda'], 0)}</b>"
     return linea, (total if ev["moneda"] == "$" else None)
 
 
 def seccion_resumen(titulo, filas, mis, maximo=25):
-    """Arma un bloque del resumen con su título y su total estimado."""
     lineas = [titulo]
     total_clp, hay_total = 0.0, False
     for _, ev in filas[:maximo]:
@@ -393,13 +428,14 @@ def seccion_resumen(titulo, filas, mis, maximo=25):
     if len(filas) > maximo:
         lineas.append(f"… y {len(filas) - maximo} más")
     if hay_total:
-        lineas.append(f"🧮 Total estimado en pesos: {fmt_monto(total_clp, '$', 0)} (bruto, antes de impuestos)")
+        lineas.append(f"🧮 <b>Total estimado en pesos:</b> {fmt_monto(total_clp, '$', 0)} "
+                      "<i>(bruto, antes de impuestos)</i>")
     lineas.append("")
     return lineas
 
 
 def armar_resumen(eventos, mis, hoy):
-    """Resumen semanal: próximos días y, además, todo lo que viene más adelante."""
+    """Resumen semanal: todos los dividendos anunciados; el monto solo si está confirmado."""
     fin = hoy + dt.timedelta(days=DIAS_RESUMEN)
     cercanos, lejanos = [], []
     for ev in eventos:
@@ -413,20 +449,20 @@ def armar_resumen(eventos, mis, hoy):
     cercanos.sort(key=lambda x: (x[0], x[1]["ticker"]))
     lejanos.sort(key=lambda x: (x[0], x[1]["ticker"]))
 
-    lineas = ["🗓️ Resumen semanal de dividendos esperados", ""]
+    lineas = ["🗓️ <b>Resumen semanal de dividendos esperados</b>", ""]
     if not cercanos and not lejanos:
         lineas.append("No hay dividendos anunciados por ahora para tus acciones.")
         return "\n".join(lineas)
 
+    titulo_cerca = f"📌 <b>Próximos {DIAS_RESUMEN} días</b>"
     if cercanos:
-        lineas += seccion_resumen(f"📌 Próximos {DIAS_RESUMEN} días", cercanos, mis)
+        lineas += seccion_resumen(titulo_cerca, cercanos, mis)
     else:
-        lineas += [f"📌 Próximos {DIAS_RESUMEN} días", "No hay dividendos anunciados en este período.", ""]
+        lineas += [titulo_cerca, "No hay dividendos anunciados en este período.", ""]
     if lejanos:
-        lineas += seccion_resumen("🔭 Más adelante (ya anunciados)", lejanos, mis)
+        lineas += seccion_resumen("🔭 <b>Más adelante</b> (ya anunciados)", lejanos, mis)
 
-    lineas.append("(ref.) = monto de referencia, aún no confirmado.")
-    return "\n".join(lineas)
+    return "\n".join(lineas).rstrip("\n")
 
 
 # ---------------------------------------------------------------- Avisos
@@ -451,9 +487,11 @@ def calcular_avisos(eventos, enviados, hoy, mis):
         clave_previa, previo = ya_avisado(enviados, ev["ticker"], ev["limite"])
         if previo is None:
             clave = f"{ev['ticker']}.SN|{ev['limite'].isoformat()}"
-            pendientes.append((clave, pago_txt, armar_mensaje(ev, True, mis, hoy)))
+            pendientes.append((clave, pago_txt, armar_mensaje(ev, True, mis, hoy),
+                               botones_aviso(ev)))
         elif previo.get("pago") is None and pago_txt:
-            pendientes.append((clave_previa, pago_txt, armar_mensaje(ev, False, mis, hoy)))
+            pendientes.append((clave_previa, pago_txt, armar_mensaje(ev, False, mis, hoy),
+                               botones_aviso(ev)))
     return pendientes
 
 
@@ -476,21 +514,32 @@ def main():
     if MODO_PRUEBA:
         de_calendario = sum(1 for e in eventos if e["fuente"] == "Calendario")
         de_yahoo = sum(1 for e in eventos if e["fuente"] == "Yahoo")
-        texto = "✅ El bot de dividendos funciona y puede escribirte.\n\n"
+        texto = "✅ <b>El bot de dividendos funciona y puede escribirte.</b>\n\n"
         texto += f"Acciones en tu lista: {len(acciones)}\n"
-        texto += f"Sin datos en ninguna fuente ({len(sin_datos)}): {', '.join(sin_datos) or 'ninguna'}\n\n"
-        texto += f"📅 Calendario de dividendos (Rankia): {diag_calendario}\n"
+        texto += ("Sin datos en ninguna fuente "
+                  f"({len(sin_datos)}): {html.escape(', '.join(sin_datos) or 'ninguna')}\n\n")
+        texto += f"📅 <b>Calendario de dividendos (Rankia):</b> {html.escape(diag_calendario)}\n"
         texto += f"Eventos tomados del calendario: {de_calendario}\n"
         texto += f"Eventos tomados de Yahoo: {de_yahoo}\n\n"
-        texto += f"🧮 Acciones con cantidad configurada: {', '.join(sorted(mis)) or 'ninguna'}\n"
+        texto += ("🧮 Acciones con cantidad configurada: "
+                  f"{html.escape(', '.join(sorted(mis)) or 'ninguna')}\n")
         texto += f"📬 Avisos que se enviarían ahora: {len(pendientes)}"
         enviar_largo(texto)
+
+        # Aviso de ejemplo para ver cómo se ve el diseño (datos inventados)
+        ejemplo = {"ticker": "CHILE", "limite": hoy + dt.timedelta(days=4),
+                   "pago": hoy + dt.timedelta(days=9), "monto": 3.3753, "exacto": True,
+                   "moneda": "$", "fuente": "Calendario", "nota": None}
+        mis_ejemplo = dict(mis)
+        mis_ejemplo.setdefault("CHILE", 1000)
+        enviar("<i>Ejemplo con datos inventados:</i>\n\n" + armar_mensaje(ejemplo, True, mis_ejemplo, hoy),
+               botones_aviso(ejemplo))
         if FORZAR_RESUMEN:
             enviar_largo(armar_resumen(eventos, mis, hoy))
         return
 
-    for clave, pago_txt, mensaje in pendientes:
-        if enviar(mensaje):
+    for clave, pago_txt, mensaje, botones in pendientes:
+        if enviar(mensaje, botones):
             enviados[clave] = {"pago": pago_txt}
 
     # Resumen: los lunes, o antes si han pasado 7 días o más desde el último
