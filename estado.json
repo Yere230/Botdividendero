@@ -71,8 +71,14 @@
     },
     "QUINENCO.SN|2026-12-18": {
       "pago": null
+    },
+    "CFINRENTAS.SN|2026-12-17": {
+      "pago": null
+    },
+    "CONCHATORO.SN|2027-03-23": {
+      "pago": null
     }
   },
-  "ultima_revision": "2026-12-23",
+  "ultima_revision": "2026-12-24",
   "ultimo_resumen": "2026-12-21"
 }
